@@ -69,6 +69,22 @@ export async function proxy(request: NextRequest) {
 
 If you are still on `middleware.ts`, the same code works with `export async function middleware(...)`.
 
+### Shared cache safety
+
+Use this cache for data that is safe to reuse. For personal data, session endpoints, or operations with side effects, use native `fetch` or explicitly bypass the cache:
+
+```typescript
+const response = await cachedFetch(profileRequest, { cache: 'no-store' });
+```
+
+- A `Request` input supplies its method, headers, body and fetch options. As with native `fetch`, passing `init.headers` **replaces** the input headers rather than merging them.
+- Requests with `Authorization`, `Proxy-Authorization` or `Cookie` require an explicit `Cache-Control: public` response to be stored. Even then, different credentials have different cache keys. Never mark personalized data public just to enable caching.
+- Responses with `Set-Cookie`, `Cache-Control: private`, `no-store` or `no-cache` are returned to the caller but not cached. The same restrictions apply to background refreshes and cannot be overridden by `force-cache`.
+- Zero `max-age` or `s-maxage`, `must-revalidate` and `proxy-revalidate` also prevent storage. A background refresh that returns 401 or 403 evicts the previous entry.
+- `Vary: *` and responses that vary on `traceparent` or `tracestate` are not cached. Other request headers are already part of the key.
+
+**Upgrading from 0.10.0 or earlier:** The new key format intentionally ignores old entries. Upgrade and redeploy all consumers, including any older deployments still serving traffic. Changing keys does not delete previously stored data; purge affected Runtime Cache entries if they may contain private data.
+
 ### Using Next.js Cache Options
 
 The wrapper supports the same caching options as Next.js's extended fetch API:
@@ -76,7 +92,7 @@ The wrapper supports the same caching options as Next.js's extended fetch API:
 ```typescript
 import { cachedFetch } from 'cached-middleware-fetch-next';
 
-// Force cache (default behavior)
+// Look up a shareable response in the cache
 const response1 = await cachedFetch('https://api.example.com/data', {
   cache: 'force-cache'
 });
@@ -307,20 +323,19 @@ const response = await cachedFetch('https://api.example.com/data', {
 
 // Console output:
 // [cached-middleware-fetch] Starting cachedFetch: GET https://api.example.com/data {
-//   cacheOption: 'auto no cache',
+//   cacheOption: 'default',
 //   revalidate: 300,
 //   expires: undefined,
-//   tags: ['api-data'],
-//   fetchCacheKeyPrefix: undefined
+//   tags: ['api-data']
 // }
-// [cached-middleware-fetch] Generated cache key: a1b2c3d4e5f6...
-// [cached-middleware-fetch] Cache HIT (age: 45s, expires in: 255s)
+// [cached-middleware-fetch] Looking up cache entry for key: a1b2c3d4e5f6...
+// [cached-middleware-fetch] Cache HIT
 ```
 
 **Logged Information:**
 - Request details (method, URL, cache options)
 - Cache key generation
-- Cache lookup results (HIT/MISS/STALE with timing)
+- Cache lookup results (HIT/MISS/STALE)
 - Background refresh operations (SWR) and which scheduler was used
 - Cache storage operations with TTL
 - Fallback scenarios
@@ -366,9 +381,9 @@ interface CachedFetchOptions extends RequestInit {
 
 #### Cache Options
 
-- `'force-cache'`: Look for a match in the cache first, fetch if not found or stale
+- `'force-cache'`: Look for a match first, subject to the [shared cache safety rules](#shared-cache-safety)
 - `'no-store'`: Always fetch from the remote server, bypass cache
-- `'auto no cache'` (default): Intelligent caching based on context
+- `'auto no cache'` (default): Use the input request's cache mode and cache eligible responses
 
 #### Revalidation Options
 
@@ -391,9 +406,9 @@ interface CachedFetchOptions extends RequestInit {
 
 ## How It Works
 
-1. **Cache Key Generation**: Generates cache keys exactly matching Next.js's behavior:
-   - Creates SHA-256 hash of request components
-   - Includes URL, method, headers, body, and all request options
+1. **Cache Key Generation**: Uses one normalized request for both the key and the origin fetch:
+   - Hashes the URL, method, headers, body digest, and fetch settings with SHA-256
+   - Reads the exact body bytes from a clone, including multipart file contents. Different multipart boundaries produce different keys. Bodies over 2 MiB bypass the cache rather than hashing a partial upload. Use `cache: 'no-store'` for streaming uploads to avoid buffering.
    - Automatically removes 'traceparent' and 'tracestate' headers to prevent cache fragmentation
    - Supports custom cache key prefixes via `next.fetchCacheKeyPrefix`
 

@@ -70,8 +70,8 @@ export async function middleware(request: NextRequest) {
       cache: 'no-store', // Never cache side-effect requests
     });
 
-    // Example 5: GraphQL with variable-based cache separation
-    // Different queries and variables get separate cache entries automatically
+    // Example 5: This GraphQL query includes a per-user rate-limit decision.
+    // Only cache public queries that are safe to reuse.
     const routeGraphQLResponse = await cachedFetch('https://api.example.com/graphql', {
       method: 'POST',
       headers: {
@@ -97,11 +97,7 @@ export async function middleware(request: NextRequest) {
           userAgent: userAgent.substring(0, 100) // Limit length for cache key
         },
       }),
-      next: {
-        revalidate: 900,   // 15 minutes (shorter for dynamic routing)
-        expires: 7200,     // 2 hours max stale time
-        tags: ['routes', 'routing-config'],
-      },
+      cache: 'no-store',
     });
 
     const routeData = await routeGraphQLResponse.json();
@@ -131,17 +127,12 @@ export async function middleware(request: NextRequest) {
     // Example 7: Conditional caching based on user type
     let userProfileResponse;
     if (userId) {
-      // Authenticated users get personalized data with shorter cache
+      // Keep personalized profiles out of the shared cache.
       userProfileResponse = await cachedFetch(`https://api.example.com/users/${userId}/profile`, {
         headers: {
           'Authorization': `Bearer ${request.cookies.get('auth-token')?.value}`,
         },
-        next: {
-          revalidate: 300,   // 5 minutes for user data
-          expires: 1800,     // 30 minutes max stale
-          tags: ['user-profile', `user-${userId}`],
-          fetchCacheKeyPrefix: `user-${userId}` // User-specific cache
-        }
+        cache: 'no-store',
       });
     } else {
       // Anonymous users get default profile with longer cache
@@ -185,7 +176,7 @@ export async function middleware(request: NextRequest) {
       return NextResponse.rewrite(new URL(routeData.data.route.rewrite, request.url));
     }
 
-    // Check rate limiting from cached GraphQL response
+    // Check rate limiting from the origin's GraphQL response
     const rateLimit = routeData.data?.route?.rateLimit;
     if (rateLimit && !rateLimit.allowed) {
       return new Response('Rate limit exceeded', { 

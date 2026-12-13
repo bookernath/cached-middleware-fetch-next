@@ -1,6 +1,6 @@
 {
   "name": "cached-middleware-fetch-next",
-  "version": "0.10.0",
+  "version": "0.10.1",
   "description": "A Next.js fetch wrapper for proxy.ts (middleware) that uses Vercel Runtime Cache as its caching backend",
   "main": "dist/index.js",
   "module": "dist/index.mjs",
@@ -18,7 +18,7 @@
     "release:minor": "npm version minor && git push origin main --tags",
     "release:major": "npm version major && git push origin main --tags",
     "release:prerelease": "npm version prerelease && git push origin main --tags",
-    "test": "npm run type-check && npm run build",
+    "test": "npm run type-check && npm run build && node --test test/*.test.mjs",
     "test:package": "npm pack --dry-run"
   },
   "keywords": [
