@@ -21,7 +21,7 @@ export interface CachedFetchOptions extends Omit<RequestInit, 'cache'> {
   next?: {
     /**
      * Set the revalidation time for SWR-style caching (in seconds)
-     * - false: Never revalidate (cache indefinitely)
+     * - false: Never revalidate (default expiry: 365 days)
      * - 0: Prevent caching
      * - number: Revalidate after specified seconds
      */
@@ -29,13 +29,13 @@ export interface CachedFetchOptions extends Omit<RequestInit, 'cache'> {
     
     /**
      * Set the absolute expiry time for cache entries (in seconds)
-     * If not specified, defaults to 24 hours (86400 seconds)
-     * Must be greater than revalidate time
+     * Defaults to 365 days for revalidate: false; otherwise the larger of 24 hours and 10x revalidate.
+     * Must be positive and greater than any numeric revalidation interval.
      */
     expires?: number;
     
     /**
-     * Cache tags for on-demand invalidation.
+     * Cache tags for on-demand invalidation. Different tag sets use separate entries.
      * Tags are attached to the Vercel Runtime Cache entry, so entries can be
      * expired with this package's `expireTag()` (or `getCache().expireTag()`
      * from @vercel/functions). Next's `revalidateTag()` does NOT affect the

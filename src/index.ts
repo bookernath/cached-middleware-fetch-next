@@ -1,4 +1,5 @@
 import { getCache, waitUntil } from '@vercel/functions';
+import { cachePolicy, captureResponse, type CachePolicy } from './response-cache';
 import type { CachedFetchOptions, CacheEntry } from './types';
 
 // Re-export types for convenience
@@ -145,7 +146,7 @@ async function snapshotBody(stream: ReadableStream<Uint8Array>, signal: AbortSig
   return bytes.buffer;
 }
 
-async function prepareCacheRequest(input: Request, prefix = '') {
+async function prepareCacheRequest(input: Request, policy: CachePolicy, prefix = '') {
   let request = input;
   let body: string | null = null;
   if (input.body) {
@@ -160,7 +161,8 @@ async function prepareCacheRequest(input: Request, prefix = '') {
     if (!traceHeaders.has(name)) headers.push([name, value]);
   });
   const cacheKey = await sha256(JSON.stringify([
-    'cached-middleware-fetch-next:v2', // Never read v1 entries keyed without Request credentials.
+    'cached-middleware-fetch-next:v3', // Retire entries without byte fidelity or policy isolation.
+    policy,
     prefix,
     request.url,
     request.method,
@@ -210,7 +212,7 @@ function isCacheEntryExpired(entry: CacheEntry): boolean {
     return false;
   }
   
-  return Date.now() > entry.expiresAt;
+  return Date.now() >= entry.expiresAt;
 }
 
 /**
@@ -222,67 +224,7 @@ function needsRevalidation(entry: CacheEntry): boolean {
     return false;
   }
   
-  return Date.now() > entry.revalidateAfter;
-}
-
-/**
- * Convert a Response object to a serializable cache entry
- */
-async function responseToCache(response: Response, options?: CachedFetchOptions): Promise<CacheEntry> {
-  const headers: Record<string, string> = {};
-  response.headers.forEach((value, key) => {
-    headers[key.toLowerCase()] = value;
-  });
-  
-  const contentType = response.headers.get('content-type') || '';
-  const shouldTreatAsText = /^(text\/|application\/(json|javascript|xml|x-www-form-urlencoded)|image\/svg\+xml)/i.test(contentType);
-  let data: string;
-  let isBinary = false;
-  if (shouldTreatAsText) {
-    data = await response.text();
-  } else {
-    const buffer = await response.arrayBuffer();
-    const bytes = new Uint8Array(buffer);
-    data = toBase64(bytes);
-    isBinary = true;
-  }
-  const now = Date.now();
-  
-  // Calculate revalidation and expiry times
-  let revalidateAfter: number | undefined;
-  let expiresAt: number | undefined;
-  
-  const revalidate = options?.next?.revalidate;
-  const expires = options?.next?.expires;
-  
-  if (revalidate === false) {
-    // Never revalidate, but set a default expiry of 365 days
-    expiresAt = now + (365 * 24 * 60 * 60 * 1000);
-  } else if (typeof revalidate === 'number' && revalidate > 0) {
-    revalidateAfter = now + (revalidate * 1000);
-    
-    // Set expiry time
-    if (expires && expires > revalidate) {
-      expiresAt = now + (expires * 1000);
-    } else {
-      // Default expiry: 24 hours or 10x revalidate time, whichever is larger
-      const defaultExpiry = Math.max(86400, revalidate * 10);
-      expiresAt = now + (defaultExpiry * 1000);
-    }
-  }
-  
-  return {
-    data,
-    headers,
-    status: response.status,
-    statusText: response.statusText,
-    timestamp: now,
-    revalidateAfter,
-    expiresAt,
-    tags: options?.next?.tags,
-    isBinary,
-    contentType: contentType || undefined,
-  };
+  return Date.now() >= entry.revalidateAfter;
 }
 
 /**
@@ -342,22 +284,6 @@ function cleanFetchOptions(options?: CachedFetchOptions): RequestInit | undefine
   return cleanOptions;
 }
 
-function toBase64(bytes: Uint8Array): string {
-  // @ts-ignore - Buffer may be available in Node runtime
-  if (typeof Buffer !== 'undefined') {
-    // @ts-ignore
-    return Buffer.from(bytes).toString('base64');
-  }
-  let binary = '';
-  const chunkSize = 0x8000;
-  for (let i = 0; i < bytes.length; i += chunkSize) {
-    const chunk = bytes.subarray(i, i + chunkSize);
-    binary += String.fromCharCode(...chunk);
-  }
-  // @ts-ignore - btoa available in Edge/Web runtimes
-  return btoa(binary);
-}
-
 function fromBase64(b64: string): Uint8Array {
   // @ts-ignore - Buffer may be available in Node runtime
   if (typeof Buffer !== 'undefined') {
@@ -372,12 +298,6 @@ function fromBase64(b64: string): Uint8Array {
   return bytes;
 }
 
-function computeTTL(expiresAt?: number): number {
-  if (!expiresAt) return 86400;
-  const ttl = Math.floor((expiresAt - Date.now()) / 1000);
-  return Math.max(60, ttl);
-}
-
 /**
  * Expire every cache entry created with the given tag(s) via `next.tags`.
  *
@@ -390,11 +310,13 @@ export async function expireTag(tag: string | string[]): Promise<void> {
   await getCache().expireTag(tag);
 }
 
-function asMiss(response: Response): Response {
+const refreshing = new Set<string>();
+
+function asMiss(response: Response, body = response.body): Response {
   const headers = new Headers(response.headers);
   headers.set('X-Cache-Status', 'MISS');
   headers.set('X-Cache-Age', '0');
-  return new Response(response.body, {
+  return new Response(body, {
     status: response.status,
     statusText: response.statusText,
     headers,
@@ -422,17 +344,18 @@ export async function cachedFetch(
     tags: init?.next?.tags,
   });
 
+  const policy = cachePolicy(init?.next);
   if (
     (method !== 'GET' && method !== 'POST' && method !== 'PUT') ||
     (request.cache !== 'default' && request.cache !== 'force-cache') ||
-    init?.next?.revalidate === 0 ||
+    !policy ||
     preventsReuse.test(request.headers.get('cache-control') ?? '')
   ) {
     verboseLog('Skipping shared cache');
     return asMiss(await fetch(request));
   }
 
-  const prepared = await prepareCacheRequest(request, init?.next?.fetchCacheKeyPrefix).catch(error => {
+  const prepared = await prepareCacheRequest(request, policy, init?.next?.fetchCacheKeyPrefix).catch(error => {
     if (request.signal.aborted) {
       void request.body?.cancel().catch(() => {});
       request.signal.throwIfAborted();
@@ -478,43 +401,40 @@ export async function cachedFetch(
   const updateCache = async (response: Response, refresh: boolean) => {
     if (response.status === 401 || response.status === 403 || !canShareResponse(request, response.headers)) {
       if (refresh) await cache.delete(cacheKey);
-      return;
+      return response.body;
     }
-    if (!response.ok) return;
+    if (!response.ok) return response.body;
 
-    const entry = await responseToCache(refresh ? response : response.clone(), init);
-    const ttl = computeTTL(entry.expiresAt);
-    verboseLog(`Storing in cache with TTL: ${ttl}s`);
-    const write = cache.set(cacheKey, entry, cacheSetOptions(entry, ttl, method, url));
-    if (refresh) {
-      await write;
-    } else {
-      write.catch(error => console.error('[cached-middleware-fetch] Failed to cache response:', error));
-    }
+    return captureResponse(response, policy, refresh, async entry => {
+      if (!entry) {
+        if (refresh) await cache.delete(cacheKey);
+        return;
+      }
+      const ttl = Math.ceil(policy.expires);
+      verboseLog(`Storing in cache with TTL: ${ttl}s`);
+      await cache.set(cacheKey, entry, cacheSetOptions(entry, ttl, method, url));
+    });
   };
 
   if (stale) {
-    verboseLog('Cache STALE - triggering background refresh');
+    if (refreshing.has(cacheKey)) return stale;
+    refreshing.add(cacheKey);
     await scheduleBackgroundTask(async () => {
       try {
-        await updateCache(await fetch(request), true);
+        const unused = await updateCache(await fetch(request), true);
+        if (unused) void unused.cancel().catch(() => {});
       } catch (error) {
         console.error('[cached-middleware-fetch] Background refresh failed:', error);
+      } finally {
+        refreshing.delete(cacheKey);
       }
     });
     return stale;
   }
 
-  // Do not retry a failed origin request or re-send an already consumed body
-  // if serializing/storing the response fails.
   verboseLog('Cache MISS - fetching from origin');
   const response = await fetch(request);
-  try {
-    await updateCache(response, false);
-  } catch (error) {
-    console.error('[cached-middleware-fetch] Failed to cache response:', error);
-  }
-  return asMiss(response);
+  return asMiss(response, await updateCache(response, false));
 }
 
 // Export as default for easier drop-in replacement

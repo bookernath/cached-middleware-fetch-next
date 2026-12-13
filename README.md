@@ -107,7 +107,7 @@ const response3 = await cachedFetch('https://api.example.com/data', {
   next: { revalidate: 60 }
 });
 
-// Cache indefinitely
+// Skip background revalidation (365-day default expiry)
 const response4 = await cachedFetch('https://api.example.com/data', {
   next: { revalidate: false }
 });
@@ -388,13 +388,14 @@ interface CachedFetchOptions extends RequestInit {
 #### Revalidation Options
 
 - `revalidate`:
-  - `false`: Never revalidate (cache indefinitely)
+  - `false`: Never revalidate (default expiry: 365 days)
   - `0`: Prevent caching (same as `cache: 'no-store'`)
   - `number`: Time in seconds before data is considered stale
 
 - `expires`:
   - `number`: Absolute expiry time in seconds (must be greater than `revalidate`)
-  - If not specified, defaults to 24 hours or 10x the revalidate time, whichever is larger
+  - Works with or without `revalidate`, including `revalidate: false`. Defaults to 365 days for `false`, otherwise 24 hours or 10x the revalidation interval, whichever is larger.
+  - Non-positive or non-finite lifetimes and expiry at or before the revalidation interval bypass the cache.
 
 - `tags`:
   - `string[]`: Runtime Cache tags attached to the entry, for use with `expireTag()`
@@ -411,14 +412,15 @@ interface CachedFetchOptions extends RequestInit {
    - Reads the exact body bytes from a clone, including multipart file contents. Different multipart boundaries produce different keys. Bodies over 2 MiB bypass the cache rather than hashing a partial upload. Use `cache: 'no-store'` for streaming uploads to avoid buffering.
    - Automatically removes 'traceparent' and 'tracestate' headers to prevent cache fragmentation
    - Supports custom cache key prefixes via `next.fetchCacheKeyPrefix`
+   - Includes the effective revalidation interval, expiry and tag set. Different policies get separate entries. Tag order and duplicates do not matter. The v3 key format starts with a cold cache and does not delete older entries.
 
 2. **SWR Caching Strategy**:
    - Returns cached data immediately, even if stale
    - Refreshes stale data in the background via `after()` / `waitUntil()`
    - Separates revalidation time from expiry time for optimal performance
-   - Best-effort approach: background refresh won't block the response
+   - Concurrent stale reads share one in-flight refresh per key within a runtime instance. Other instances and regions can refresh independently.
 
-3. **Runtime Cache**: Uses Vercel's Runtime Cache (`getCache()` from `@vercel/functions`) for storage, with `ttl` and `tags` set on every entry
+3. **Response streaming**: On a miss, read the response body to completion to populate Runtime Cache. The caller gets chunks as they arrive; cancelled, failed or unread streams do not populate the cache. Writes are best effort and may still be pending on the next request. Responses are stored as bytes, including text with non-UTF-8 encodings.
 
 4. **Automatic Expiry**: Honors both revalidation and expiry times
 
@@ -444,6 +446,7 @@ Both the Node.js runtime (the default for `proxy.ts` in Next 16) and the depreca
 - Only caches successful responses (2xx status codes)
 - Only caches GET, POST, and PUT requests
 - Next's `revalidateTag()` / `revalidatePath()` do not affect Runtime Cache; use `expireTag()`
+- Event streams bypass storage. The wrapper skips entries larger than 2 MiB including metadata and base64 encoding (just under 1.5 MiB of raw body). Oversized responses still stream to the caller.
 - Runtime Cache limits apply (2 MB per entry, 128 tags per entry at the time of writing; check the [Vercel docs](https://vercel.com/docs/caching/runtime-cache))
 
 ## Contributing

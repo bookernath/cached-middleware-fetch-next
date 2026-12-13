@@ -36,7 +36,7 @@ export async function middleware(request: NextRequest) {
     const tenantId = request.headers.get('x-tenant-id') || 'default';
     const tenantSettingsResponse = await cachedFetch('https://api.example.com/settings', {
       next: { 
-        revalidate: false, // Cache indefinitely
+        revalidate: false, // Skip background revalidation (365-day default expiry)
         tags: ['settings', `tenant-${tenantId}`],
         fetchCacheKeyPrefix: `tenant-${tenantId}` // Separate cache per tenant
       },
@@ -52,6 +52,8 @@ export async function middleware(request: NextRequest) {
         tags: ['config']
       }
     });
+
+    await configResponse.json(); // Consume the stream to populate the cache on a miss.
 
     // Example 4: No-store for analytics and side effects
     // Never cache requests that have side effects or track user behavior
@@ -144,6 +146,8 @@ export async function middleware(request: NextRequest) {
         }
       });
     }
+
+    await userProfileResponse.json();
 
     // Collect all cache statuses for monitoring
     const cacheStatuses = {
