@@ -9,9 +9,9 @@
 export interface CachedFetchOptions extends Omit<RequestInit, 'cache'> {
   /**
    * Configure how the request should interact with the cache.
-   * - 'auto no cache' (default): Fetches on every request in development, once during build for static routes
-   * - 'no-store': Always fetches from the remote server
-   * - 'force-cache': Looks for a match in cache first, fetches if not found or stale
+   * - 'auto no cache' (default): Inherit the input Request's cache mode.
+   * - 'no-store': Bypass the shared cache. Use for personal data and side effects.
+   * - 'force-cache': Look for a match first. Does not override response privacy.
    */
   cache?: 'auto no cache' | 'no-store' | 'force-cache';
   
