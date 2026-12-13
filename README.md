@@ -7,6 +7,8 @@ A Next.js fetch wrapper for `proxy.ts` (formerly `middleware.ts`) that uses Verc
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/bookernath/cached-middleware-fetch-next)
 
 
+> **Upgrading from 0.10.1:** Cache keys now include the effective expiry, revalidation interval and tag set, so expect a cold cache. On a miss, **consume the whole response body** to populate the cache. Checking only headers or status no longer warms a response with a body. If a refresh grows beyond the entry limit, the previous entry is removed rather than continuing to serve obsolete data.
+
 ## Installation
 
 ```bash

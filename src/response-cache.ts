@@ -67,6 +67,7 @@ class Capture {
       expiresAt: timestamp + policy.expires * 1000,
       tags: policy.tags,
     };
+    // The empty data field already accounts for the quotes; base64 needs no JSON escaping.
     const metadata = new TextEncoder().encode(JSON.stringify(entry)).length;
     if (metadata + Math.ceil(this.size / 3) * 4 > maxEntryBytes) return;
     entry.data = toBase64(this.bytes.subarray(0, this.size));

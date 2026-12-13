@@ -418,8 +418,10 @@ export async function cachedFetch(
 
   if (stale) {
     if (refreshing.has(cacheKey)) return stale;
-    refreshing.add(cacheKey);
     await scheduleBackgroundTask(async () => {
+      // after() can defer or discard callbacks. Only running tasks own a key.
+      if (refreshing.has(cacheKey)) return;
+      refreshing.add(cacheKey);
       try {
         const unused = await updateCache(await fetch(request), true);
         if (unused) void unused.cancel().catch(() => {});

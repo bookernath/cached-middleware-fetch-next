@@ -372,6 +372,15 @@ function suite({ cachedFetch, fetch, default: defaultFetch }) {
     });
   }
 
+  test('fractional expiry rounds up only for the backend TTL', async t => {
+    const { cache, entries } = setup(t, () => new Response('short'));
+    const set = t.mock.method(cache, 'set');
+    await expectResponse(cachedFetch(url, { next: { expires: 0.5 } }), 'short');
+    const [entry] = entries.values();
+    assert.equal(entry.expiresAt - entry.timestamp, 500);
+    assert.equal(set.mock.calls[0].arguments[2].ttl, 1);
+  });
+
   test('policy and tag sets partition entries; equivalent tag sets share', async t => {
     const { cache } = setup(t, (_, n) => new Response(String(n)));
     const set = t.mock.method(cache, 'set');
